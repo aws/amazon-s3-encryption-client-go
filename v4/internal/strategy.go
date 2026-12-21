@@ -284,24 +284,59 @@ func (load DefaultLoadStrategy) Load(ctx context.Context, req *LoadStrategyReque
 			return ObjectMetadata{}, err
 		}
 
-		// For "V3 instruction file" format, load any additional metadata from headers
-		// EncryptedDataKey is only present for V3 format (with or without instruction file)
-		if loadedMetadata.EncryptedDataKey != "" {
-			// If any values that should be in the headers were in the instruction file, raise error
-			if loadedMetadata.ContentCipher != "" || loadedMetadata.KeyCommitment != "" || loadedMetadata.MessageID != "" {
-				return ObjectMetadata{}, fmt.Errorf("invalid metadata format: missing V3 header values in instruction file format")
-			}
+		// An instruction file must not supply x-amz-c, x-amz-d or x-amz-i: a file that
+		// holds x-amz-d could supply both the data key and the commitment it is checked
+		// against. It must not mix V2 and V3 fields either, because the getters on
+		// ObjectMetadata fall back from V3 to V2 field by field.
+		if err := validateInstructionFileMetadata(loadedMetadata); err != nil {
+			return ObjectMetadata{}, err
+		}
 
-			// Load these values from headers
-			headerMeta, err := headerV3LoadStrategy{}.Load(ctx, req)
-			if err != nil {
-				return ObjectMetadata{}, err
+		// x-amz-c, x-amz-d and x-amz-i are read only from the object's headers. If the
+		// headers carry any of them, the instruction file must be V3. A V2 instruction
+		// file would make the client ignore them and, under an allow-decrypt commitment
+		// policy, decrypt without key commitment.
+		headerMeta, err := headerV3LoadStrategy{}.Load(ctx, req)
+		if err != nil {
+			return ObjectMetadata{}, err
+		}
+		//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status
+		//# In general, if there is any deviation from the above format, with the exception of additional unrelated mapkeys, then the S3EC SHOULD throw an exception.
+		headerHasV3 := headerMeta.ContentCipher != "" || headerMeta.KeyCommitment != "" || headerMeta.MessageID != ""
+		if headerHasV3 && loadedMetadata.EncryptedDataKey == "" {
+			return ObjectMetadata{}, fmt.Errorf("invalid metadata format: object metadata has V3 mapkeys but the instruction file is not V3")
+		}
+		if loadedMetadata.EncryptedDataKey != "" {
+			if headerMeta.ContentCipher == "" || headerMeta.KeyCommitment == "" || headerMeta.MessageID == "" {
+				return ObjectMetadata{}, fmt.Errorf("invalid metadata format: V3 instruction file requires x-amz-c, x-amz-d and x-amz-i in object metadata")
 			}
 			loadedMetadata.ContentCipher = headerMeta.ContentCipher
 			loadedMetadata.KeyCommitment = headerMeta.KeyCommitment
 			loadedMetadata.MessageID = headerMeta.MessageID
 		}
-		
+
 		return loadedMetadata, nil
 	}
+}
+
+// validateInstructionFileMetadata rejects an instruction file that contains
+// x-amz-c, x-amz-d or x-amz-i, or that mixes V2 fields (x-amz-key-v2, x-amz-iv,
+// x-amz-cek-alg, x-amz-wrap-alg, x-amz-matdesc, x-amz-tag-len) with V3 fields
+// (x-amz-3, x-amz-w, x-amz-t, x-amz-m).
+func validateInstructionFileMetadata(m ObjectMetadata) error {
+	//= ../specification/s3-encryption/data-format/content-metadata.md#content-metadata-mapkeys
+	//# In the V3 format, the mapkeys "x-amz-c", "x-amz-d", and "x-amz-i" MUST be stored exclusively in the Object Metadata.
+	if m.ContentCipher != "" || m.KeyCommitment != "" || m.MessageID != "" {
+		return fmt.Errorf("invalid metadata format: instruction file must not contain V3 header-only mapkeys x-amz-c, x-amz-d or x-amz-i")
+	}
+
+	hasV2Field := m.CipherKey != "" || m.IV != "" || m.CEKAlg != "" || m.KeyringAlg != "" || m.MatDesc != "" || m.TagLen != ""
+	hasV3Field := m.EncryptedDataKey != "" || m.WrappingAlgorithm != "" || m.EncryptionContext != "" || m.MatDescV3 != ""
+	//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status
+	//# If there are multiple mapkeys which are meant to be exclusive, such as "x-amz-key", "x-amz-key-v2", and "x-amz-3" then the S3EC SHOULD throw an exception.
+	if hasV2Field && hasV3Field {
+		return fmt.Errorf("invalid metadata format: instruction file mixes V2 and V3 fields")
+	}
+
+	return nil
 }
