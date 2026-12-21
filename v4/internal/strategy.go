@@ -284,22 +284,17 @@ func (load DefaultLoadStrategy) Load(ctx context.Context, req *LoadStrategyReque
 			return ObjectMetadata{}, err
 		}
 
-		// An instruction file must not supply x-amz-c, x-amz-d or x-amz-i: a file that
-		// holds x-amz-d could supply both the data key and the commitment it is checked
-		// against. It must not mix V2 and V3 fields either, because the getters on
-		// ObjectMetadata fall back from V3 to V2 field by field.
 		if err := validateInstructionFileMetadata(loadedMetadata); err != nil {
 			return ObjectMetadata{}, err
 		}
 
-		// x-amz-c, x-amz-d and x-amz-i are read only from the object's headers. If the
-		// headers carry any of them, the instruction file must be V3. A V2 instruction
-		// file would make the client ignore them and, under an allow-decrypt commitment
-		// policy, decrypt without key commitment.
 		headerMeta, err := headerV3LoadStrategy{}.Load(ctx, req)
 		if err != nil {
 			return ObjectMetadata{}, err
 		}
+		// A V2 instruction file makes Load drop the header x-amz-c, x-amz-d and x-amz-i,
+		// and decryption then uses x-amz-cek-alg from the file.
+		// Under an allow-decrypt commitment policy, that file could choose a suite without key commitment.
 		//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status
 		//# In general, if there is any deviation from the above format, with the exception of additional unrelated mapkeys, then the S3EC SHOULD throw an exception.
 		headerHasV3 := headerMeta.ContentCipher != "" || headerMeta.KeyCommitment != "" || headerMeta.MessageID != ""
@@ -319,17 +314,21 @@ func (load DefaultLoadStrategy) Load(ctx context.Context, req *LoadStrategyReque
 	}
 }
 
-// validateInstructionFileMetadata rejects an instruction file that contains
-// x-amz-c, x-amz-d or x-amz-i, or that mixes V2 fields (x-amz-key-v2, x-amz-iv,
-// x-amz-cek-alg, x-amz-wrap-alg, x-amz-matdesc, x-amz-tag-len) with V3 fields
-// (x-amz-3, x-amz-w, x-amz-t, x-amz-m).
+// validateInstructionFileMetadata rejects an instruction file that holds a header-only
+// mapkey or that mixes the V2 and V3 formats.
 func validateInstructionFileMetadata(m ObjectMetadata) error {
+	// x-amz-d commits to the data key.
+	// If the instruction file could hold x-amz-d, whoever writes the instruction file
+	// would choose both the data key and its commitment.
 	//= ../specification/s3-encryption/data-format/content-metadata.md#content-metadata-mapkeys
 	//# In the V3 format, the mapkeys "x-amz-c", "x-amz-d", and "x-amz-i" MUST be stored exclusively in the Object Metadata.
 	if m.ContentCipher != "" || m.KeyCommitment != "" || m.MessageID != "" {
 		return fmt.Errorf("invalid metadata format: instruction file must not contain V3 header-only mapkeys x-amz-c, x-amz-d or x-amz-i")
 	}
 
+	// GetDecodedKey, GetDecodedMessageIDOrIV and GetContentEncryptionAlgorithmString
+	// take the V3 field when it is set and the V2 field otherwise.
+	// A file that mixes the formats would be decrypted with values from both.
 	hasV2Field := m.CipherKey != "" || m.IV != "" || m.CEKAlg != "" || m.KeyringAlg != "" || m.MatDesc != "" || m.TagLen != ""
 	hasV3Field := m.EncryptedDataKey != "" || m.WrappingAlgorithm != "" || m.EncryptionContext != "" || m.MatDescV3 != ""
 	//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status

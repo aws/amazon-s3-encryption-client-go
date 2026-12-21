@@ -16,9 +16,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// stubInstructionGetObjectClient returns a fixed body as the instruction-file
-// object for any GetObject call. It is used to drive DefaultLoadStrategy.Load
-// down the instruction-file path in tests.
+// stubInstructionGetObjectClient returns body for every GetObject call,
+// so DefaultLoadStrategy reads body as the instruction file.
 type stubInstructionGetObjectClient struct {
 	body string
 }
@@ -92,9 +91,8 @@ func TestHeaderV2SaveStrategy(t *testing.T) {
 	}
 }
 
-// newInstructionFileLoadRequest builds a LoadStrategyRequest whose headers hold
-// only extraHeaders. Those never include x-amz-3, so DefaultLoadStrategy reads
-// the instruction file.
+// newInstructionFileLoadRequest builds a LoadStrategyRequest whose headers hold only extraHeaders.
+// Without x-amz-3 in the headers, DefaultLoadStrategy reads the instruction file.
 func newInstructionFileLoadRequest(extraHeaders map[string]string) *LoadStrategyRequest {
 	resp := &http.Response{Header: http.Header{}}
 	for k, v := range extraHeaders {
@@ -107,8 +105,6 @@ func newInstructionFileLoadRequest(extraHeaders map[string]string) *LoadStrategy
 	return &LoadStrategyRequest{HTTPResponse: resp, Input: input}
 }
 
-// TestDefaultLoadStrategy_InstructionFile_V2Accepted covers a V2 instruction
-// file for an object without V3 header values.
 func TestDefaultLoadStrategy_InstructionFile_V2Accepted(t *testing.T) {
 	body := `{"x-amz-key-v2":"k","x-amz-iv":"iv","x-amz-matdesc":"{}","x-amz-wrap-alg":"kms","x-amz-cek-alg":"AES/GCM/NoPadding","x-amz-tag-len":"128","x-amz-unencrypted-content-length":"1024"}`
 	load := DefaultLoadStrategy{client: stubInstructionGetObjectClient{body: body}}
@@ -121,9 +117,6 @@ func TestDefaultLoadStrategy_InstructionFile_V2Accepted(t *testing.T) {
 	}
 }
 
-// TestDefaultLoadStrategy_InstructionFile_V3Accepted covers a V3 instruction
-// file: the data key comes from the file, and x-amz-c, x-amz-d and x-amz-i come
-// from the object headers.
 func TestDefaultLoadStrategy_InstructionFile_V3Accepted(t *testing.T) {
 	body := `{"x-amz-3":"edk","x-amz-w":"12","x-amz-t":"{\"aws:x-amz-cek-alg\":\"115\"}"}`
 	headers := map[string]string{
@@ -196,10 +189,8 @@ func TestDefaultLoadStrategy_InstructionFile_RejectsEachMixedField(t *testing.T)
 	}
 }
 
-// TestDefaultLoadStrategy_InstructionFile_RejectsV2ForV3Object covers an object
-// whose headers carry any of x-amz-c, x-amz-d or x-amz-i: its instruction file must
-// be V3. A V2 instruction file would make the client ignore the header values and,
-// under an allow-decrypt commitment policy, decrypt without key commitment.
+// TestDefaultLoadStrategy_InstructionFile_RejectsV2ForV3Object covers a V2 instruction file
+// for an object whose headers carry any one of x-amz-c, x-amz-d or x-amz-i.
 func TestDefaultLoadStrategy_InstructionFile_RejectsV2ForV3Object(t *testing.T) {
 	for header, value := range v3Headers {
 		_, err := loadInstructionFile(v2InstructionFile, map[string]string{header: value})
