@@ -284,24 +284,58 @@ func (load DefaultLoadStrategy) Load(ctx context.Context, req *LoadStrategyReque
 			return ObjectMetadata{}, err
 		}
 
-		// For "V3 instruction file" format, load any additional metadata from headers
-		// EncryptedDataKey is only present for V3 format (with or without instruction file)
-		if loadedMetadata.EncryptedDataKey != "" {
-			// If any values that should be in the headers were in the instruction file, raise error
-			if loadedMetadata.ContentCipher != "" || loadedMetadata.KeyCommitment != "" || loadedMetadata.MessageID != "" {
-				return ObjectMetadata{}, fmt.Errorf("invalid metadata format: missing V3 header values in instruction file format")
-			}
+		if err := validateInstructionFileMetadata(loadedMetadata); err != nil {
+			return ObjectMetadata{}, err
+		}
 
-			// Load these values from headers
-			headerMeta, err := headerV3LoadStrategy{}.Load(ctx, req)
-			if err != nil {
-				return ObjectMetadata{}, err
+		headerMeta, err := headerV3LoadStrategy{}.Load(ctx, req)
+		if err != nil {
+			return ObjectMetadata{}, err
+		}
+		// A V2 instruction file makes Load drop the header x-amz-c, x-amz-d and x-amz-i,
+		// and decryption then uses x-amz-cek-alg from the file.
+		// Under an allow-decrypt commitment policy, that file could choose a suite without key commitment.
+		//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status
+		//# In general, if there is any deviation from the above format, with the exception of additional unrelated mapkeys, then the S3EC SHOULD throw an exception.
+		headerHasV3 := headerMeta.ContentCipher != "" || headerMeta.KeyCommitment != "" || headerMeta.MessageID != ""
+		if headerHasV3 && loadedMetadata.EncryptedDataKey == "" {
+			return ObjectMetadata{}, fmt.Errorf("invalid metadata format: object metadata has V3 mapkeys but the instruction file is not V3")
+		}
+		if loadedMetadata.EncryptedDataKey != "" {
+			if headerMeta.ContentCipher == "" || headerMeta.KeyCommitment == "" || headerMeta.MessageID == "" {
+				return ObjectMetadata{}, fmt.Errorf("invalid metadata format: V3 instruction file requires x-amz-c, x-amz-d and x-amz-i in object metadata")
 			}
 			loadedMetadata.ContentCipher = headerMeta.ContentCipher
 			loadedMetadata.KeyCommitment = headerMeta.KeyCommitment
 			loadedMetadata.MessageID = headerMeta.MessageID
 		}
-		
+
 		return loadedMetadata, nil
 	}
+}
+
+// validateInstructionFileMetadata rejects an instruction file that holds a header-only
+// mapkey or that mixes the V2 and V3 formats.
+func validateInstructionFileMetadata(m ObjectMetadata) error {
+	// x-amz-d commits to the data key.
+	// If the instruction file could hold x-amz-d, whoever writes the instruction file
+	// would choose both the data key and its commitment.
+	//= ../specification/s3-encryption/data-format/content-metadata.md#content-metadata-mapkeys
+	//# In the V3 format, the mapkeys "x-amz-c", "x-amz-d", and "x-amz-i" MUST be stored exclusively in the Object Metadata.
+	if m.ContentCipher != "" || m.KeyCommitment != "" || m.MessageID != "" {
+		return fmt.Errorf("invalid metadata format: instruction file must not contain V3 header-only mapkeys x-amz-c, x-amz-d or x-amz-i")
+	}
+
+	// GetDecodedKey, GetDecodedMessageIDOrIV and GetContentEncryptionAlgorithmString
+	// take the V3 field when it is set and the V2 field otherwise.
+	// A file that mixes the formats would be decrypted with values from both.
+	hasV2Field := m.CipherKey != "" || m.IV != "" || m.CEKAlg != "" || m.KeyringAlg != "" || m.MatDesc != "" || m.TagLen != ""
+	hasV3Field := m.EncryptedDataKey != "" || m.WrappingAlgorithm != "" || m.EncryptionContext != "" || m.MatDescV3 != ""
+	//= ../specification/s3-encryption/data-format/content-metadata.md#determining-s3ec-object-status
+	//# If there are multiple mapkeys which are meant to be exclusive, such as "x-amz-key", "x-amz-key-v2", and "x-amz-3" then the S3EC SHOULD throw an exception.
+	if hasV2Field && hasV3Field {
+		return fmt.Errorf("invalid metadata format: instruction file mixes V2 and V3 fields")
+	}
+
+	return nil
 }
