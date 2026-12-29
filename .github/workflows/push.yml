@@ -23,3 +23,18 @@ jobs:
     uses: ./.github/workflows/ci_test_examples.yml
     secrets:
       CI_AWS_ACCOUNT_ID: ${{ secrets.CI_AWS_ACCOUNT_ID }}
+  push-ci-commons-test-server:
+    # The cross-language Tests in aws-crypto-tools-commons. The go and
+    # go-transition servers build from this commit and every other S3EC server
+    # from its configured branch. Only the pairs with go or go-transition on one
+    # side run.
+    permissions:
+      contents: read
+      # GitHub OIDC, for the AWS role the Tests use (KMS key and S3 bucket).
+      id-token: write
+      # The called workflow reads Test-Server-Override lines from the pull request.
+      pull-requests: read
+    uses: aws/aws-crypto-tools-commons/.github/workflows/s3ec-test-server-reusable.yml@main
+    with:
+      focus: go,go-transition
+      runner: codebuild-CryptoToolsCI-linux-amazon-s3-encryption-client-go-${{ github.run_id }}-${{ github.run_attempt }}
